@@ -131,7 +131,7 @@ async function retrieveSubscriptionFromStripe(
 }
 
 
-async function upsertSubscriptionRow(
+export async function upsertSubscriptionRow(
     client: PoolClient,
     businessAccountId: string,
     subscription: Stripe.Subscription,
