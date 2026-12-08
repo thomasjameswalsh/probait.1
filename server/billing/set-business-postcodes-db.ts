@@ -89,38 +89,36 @@ export async function getBillingDetails(
     client: PoolClient,
     businessAccountId: string,
 ): Promise<BillingDetails | null> {
-    const accountResult = await client.query<BusinessAccountRow>(
-        QUERY_LOCK_ACCOUNT,
-        [businessAccountId],
-    );
     const account = optionalOneRow(
-        accountResult,
-        "Find business account for postcode selection",
+        await client.query<BusinessAccountRow>(
+            QUERY_LOCK_ACCOUNT,
+            [businessAccountId],
+        ),
+        "Find business account for postcode selection.",
     );
-    if ( ! account || ! account.stripe_customer_id ) {
+
+    if (!account?.stripe_customer_id) {
         return null;
     }
 
-    const subscriptionResult = await client.query<BusinessSubscriptionRow>(
-        QUERY_SELECT_SUBSCRIPTION,
-        [businessAccountId],
-    );
     const subscription = optionalOneRow(
-        subscriptionResult,
+        await client.query<BusinessSubscriptionRow>(
+            QUERY_SELECT_SUBSCRIPTION,
+            [businessAccountId],
+        ),
         "Find unended business subscription",
     );
-    if ( ! subscription ) {
+    if (!subscription) {
         return null;
     }
-
-    const priceResult = await client.query<{
-        postcode_subscription_stripe_price_id: string;
-    }>(QUERY_SELECT_PRICE_ID);
+ 
     const price = requireOneRow(
-        priceResult,
+        await client.query<{
+            postcode_subscription_stripe_price_id: string;
+        }>(QUERY_SELECT_PRICE_ID),
         "Find active postcode subscription stripe price ID",
     );
-    if ( ! price.postcode_subscription_stripe_price_id ) {
+    if (!price.postcode_subscription_stripe_price_id) {
         throw new Error(
             "Postcode subscription Stripe price ID missing",
         );
