@@ -9,8 +9,10 @@ import {
 } from "@/lib/db/query-helpers";
 
 import {
-    validatePostcodeDistrict,
-} from "@/server/postcodes/validate-district";
+    getNormalisedDistrictSet,
+    validatePostcodeDistricts,
+} from "@/server/postcodes/validate-districts";
+import type { DistrictsValidationResults } from "@/server/postcodes/validate-districts";
 
 import {
     setPostcodeSubscriptionQuantityInStripe,
@@ -19,6 +21,11 @@ import {
 import {
     upsertSubscriptionRow,
 } from "@/server/billing/sync-business-subscription";
+
+import {
+    getBillingDetails,
+    savePostcodeSelectionToDatabase,
+} from "./set-business-postcodes-db";
 
 
 export type PostcodeUpdateFailure = {
@@ -47,98 +54,6 @@ export type SetBusinessPostcodesResult =
     }
     | PostcodeUpdateFailure;
 
-type BusinessAccountRow = {
-    id: string;
-    stripe_customer_id: string | null;
-};
-
-type BusinessSubscriptionRow = {
-    stripe_subscription_id: string;
-};
-
-type BillingDetails = {
-    customerId: string;
-    subscriptionId: string;
-    postcodePriceId: string;
-};
-
-
-const QUERY_LOCK_ACCOUNT =
-    `
-    SELECT id, stripe_customer_id
-    FROM business_accounts
-    WHERE id = $1
-    FOR UPDATE;
-    `;
-
-const QUERY_SELECT_SUBSCRIPTION =
-    `
-    SELECT
-        stripe_subscription_id
-    FROM business_subscriptions
-    WHERE business_account_id = $1
-        AND ended_at IS NULL;
-    `;
-
-const QUERY_SELECT_PRICE_ID =
-    `
-    SELECT postcode_subscription_stripe_price_id
-    FROM prices
-    WHERE active = true;
-    `;
-
-const QUERY_CANCEL_REMOVALS =
-    `
-    UPDATE postcode_subscriptions
-    SET
-        removal_requested_at = NULL,
-        removal_effective_at = NULL
-    WHERE business_account_id = $1
-        AND district_norm = ANY($2::text[])
-        AND removal_effective_at > NOW();
-    `;
-
-const QUERY_SCHEDULE_REMOVALS =
-    `
-    UPDATE postcode_subscriptions AS postcode
-    SET
-        removal_requested_at = NOW(),
-        removal_effective_at = subscription.current_period_end
-    FROM business_subscriptions AS subscription
-    WHERE postcode.business_account_id = $1
-        AND subscription.business_account_id =
-            postcode.business_account_id
-        AND subscription.ended_at IS NULL
-        AND postcode.removal_effective_at IS NULL
-        AND NOT (
-            postcode.district_norm = ANY($2::text[])
-        );
-    `;
-
-const QUERY_INSERT_ADDITIONS =
-    `
-    INSERT INTO postcode_subscriptions (
-        business_account_id,
-        district_norm,
-        started_at
-    )
-    SELECT
-        $1,
-        selected.district_norm,
-        NOW()
-    FROM unnest($2::text[]) AS selected(district_norm)
-    WHERE NOT EXISTS (
-        SELECT 1
-        FROM postcode_subscriptions AS existing
-        WHERE existing.business_account_id = $1
-            AND existing.district_norm = selected.district_norm
-            AND (
-                existing.removal_effective_at IS NULL
-                OR existing.removal_effective_at > NOW()
-            )
-    );
-    `;
-
 
 async function validatePostcodeSelection(
     inputs: readonly string[],
@@ -154,119 +69,38 @@ async function validatePostcodeSelection(
         };
     }
 
-    const uniqueInputs = [...new Set(inputs)];
-    const validated_districts = new Set<string>();
-    const batchSize = 5;
-    for ( let i = 0; i < uniqueInputs.length; i += batchSize ) {
-        const batch = uniqueInputs.slice(
-            i,
-            i + batchSize,
-        );
+    const readonlyInputSet: ReadonlySet<string> =
+        getNormalisedDistrictSet(inputs);
+    const results: DistrictsValidationResults =
+        await validatePostcodeDistricts(readonlyInputSet);
 
-        const checked = await Promise.all(
-            batch.map(async (input) => ({
-                input,
-                result: await validatePostcodeDistrict(input),
-            })),
-        );
-
-        for ( const { input, result } of checked ) {
-            if ( result.status === "invalid" ) {
-                return {
-                    ok: false,
-                    code: "INVALID_DISTRICT",
-                    message:
-                        `Postcode district "${input}" was not recognised.`,
-                };
-            }
-
-            if ( result.status === "unavailable" ) {
-                return {
-                    ok: false,
-                    code: "VALIDATION_UNAVAILABLE",
-                    message:
-                        "API unavailable could not validate postcode districts. Try again later."
-                };
-            }
-
-            validated_districts.add(result.district);
+    const districts = [];
+    for ( const { input, result } of results ) {
+        if ( result.status === "invalid" ) {
+            return {
+                ok: false,
+                code: "INVALID_DISTRICT",
+                message:
+                `Postcode district "${input}" was not recognised.`,
+            };
         }
+
+        if ( result.status === "unavailable" ) {
+            return {
+                ok: false,
+                code:  "VALIDATION_UNAVAILABLE",
+                message:
+                    "Postcodes API unavailable try again later.",
+            }
+        }
+
+        districts.push(result.district);
     }
 
     return {
         ok: true,
-        districts: [...validated_districts].sort(),
+        districts: districts.sort(),
     };
-}
-
-
-async function getBillingDetails(
-    client: PoolClient,
-    businessAccountId: string,
-): Promise<BillingDetails | null> {
-    const accountResult = await client.query<BusinessAccountRow>(
-        QUERY_LOCK_ACCOUNT,
-        [businessAccountId],
-    );
-    const account = optionalOneRow(
-        accountResult,
-        "Find business account for postcode selection",
-    );
-    if ( ! account || ! account.stripe_customer_id ) {
-        return null;
-    }
-
-    const subscriptionResult = await client.query<BusinessSubscriptionRow>(
-        QUERY_SELECT_SUBSCRIPTION,
-        [businessAccountId],
-    );
-    const subscription = optionalOneRow(
-        subscriptionResult,
-        "Find unended business subscription",
-    );
-    if ( ! subscription ) {
-        return null;
-    }
-
-    const priceResult = await client.query<{
-        postcode_subscription_stripe_price_id: string;
-    }>(QUERY_SELECT_PRICE_ID);
-    const price = requireOneRow(
-        priceResult,
-        "Find active postcode subscription stripe price ID",
-    );
-    if ( ! price.postcode_subscription_stripe_price_id ) {
-        throw new Error(
-            "Postcode subscription Stripe price ID missing",
-        );
-    }
-
-    return {
-        customerId: account.stripe_customer_id,
-        subscriptionId: subscription.stripe_subscription_id,
-        postcodePriceId: price.postcode_subscription_stripe_price_id,
-    };
-}
-
-async function savePostcodeSelectionToDatabase(
-    client: PoolClient,
-    businessAccountId: string,
-    districts: readonly string[],
-): Promise<void> {
-    await client.query(
-        QUERY_CANCEL_REMOVALS,
-        [businessAccountId, districts],
-    );
-
-    await client.query(
-        QUERY_SCHEDULE_REMOVALS,
-        [businessAccountId, districts],
-    );
-
-    await client.query(
-        QUERY_INSERT_ADDITIONS,
-        [businessAccountId, districts],
-   );
 }
 
 

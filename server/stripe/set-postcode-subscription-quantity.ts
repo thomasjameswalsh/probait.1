@@ -84,7 +84,7 @@ export async function setPostcodeSubscriptionQuantityInStripe(
         subscription.id,
         {
             items: [itemUpdate],
-            proration_behavior: "none",
+            proration_behavior: "create_prorations",
         },
         {
             timeout: 10_000,

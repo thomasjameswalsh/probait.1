@@ -9,7 +9,6 @@ export type DistrictValidationResult =
     | { status: "invalid" }
     | { status: "unavailable" };
 
-
 export async function validatePostcodeDistrict(
     input: string,
 ): Promise<DistrictValidationResult> {
