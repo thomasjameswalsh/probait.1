@@ -2,10 +2,12 @@ import { pool } from "@/lib/db/pool";
 import { requireOneRow } from "@/lib/db/query-helpers";
 import { stripe } from "@/server/stripe/client";
 import { setBusinessPostcodes } from "@/server/billing/set-business-postcodes";
+import type Stripe from "stripe";
 
 const BUSINESS_ACCOUNT_ID = "ea51dd9b-2926-4636-9c3b-bcdd9ac8a14e";
 
 const postcodes: string[][] = [
+    [],
     ["CM21", "CM20", "CM19"],
     ["CM21", "CM20", "CM19"],
     ["CM19"],
@@ -69,15 +71,16 @@ async function main(): Promise<void> {
 
             const subscription = await stripe.subscriptions.retrieve(
                 dbSubscription.stripe_subscription_id,
+                { expand: ["items.data.price.product"] }
             );
 
             console.log("\nStripe subscription status: ", subscription.status);
             console.table(
-                subscription.items.data.map((item) => ({
-                    item_id: item.id,
-                    quantity: item.quantity,
-                })),
-            );
+            subscription.items.data.map((item) => ({
+                name: (item.price.product as Stripe.Product).name,
+                quantity: item.quantity,
+            })),
+        );
         }
     } finally {
         await pool.end();

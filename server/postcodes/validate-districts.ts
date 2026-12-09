@@ -13,7 +13,7 @@ type InputDistrictValidationResult =
 export type DistrictsValidationResults = InputDistrictValidationResult[];
 
 
-const BATCH_SIZE = 4;
+const BATCH_SIZE = 10;
 
 
 export function getNormalisedDistrictSet(

@@ -22,7 +22,7 @@ export async function validatePostcodeDistrict(
             `https://api.postcodes.io/outcodes/${encodeURIComponent(district_norm)}`,
             {
                 cache: "no-store",
-                signal: AbortSignal.timeout(5_000),
+                signal: AbortSignal.timeout(10_000),
             },
         );
 
