@@ -90,4 +90,4 @@ async function main(): Promise<void> {
 main().catch((error) => {
     console.error("Test script failed: ", error);
     process.exitCode = 1;
-})
+});
